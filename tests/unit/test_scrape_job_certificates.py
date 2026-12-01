@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 from ops.testing import Relation, State
 
+from charm import validate_cert
 from config_manager import ConfigManager
 
 # Values a provider may send inline in a job's tls_config. Providers differ in the
@@ -38,6 +39,18 @@ def _open_failing_on_key_files(path, flags, mode=0o777, *args, **kwargs):
 def manager():
     """Create a ConfigManager instance for testing."""
     return ConfigManager("otelcol/0", "0", "60s", "30s")
+
+
+def test_validate_cert_accepts_ca_bundle(sample_ca_cert):
+    assert validate_cert(f"{sample_ca_cert}\n{sample_ca_cert}")
+
+
+@pytest.mark.parametrize("malformed_first", [True, False])
+def test_validate_cert_rejects_malformed_bundle(sample_ca_cert, sample_invalid_cert, malformed_first):
+    certificates = [sample_ca_cert, sample_invalid_cert]
+    if malformed_first:
+        certificates.reverse()
+    assert not validate_cert("\n".join(certificates))
 
 
 @pytest.mark.parametrize(
