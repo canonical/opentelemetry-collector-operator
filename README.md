@@ -54,8 +54,7 @@ Local addresses (`localhost`, `127.0.0.1`, `::1`, `0.0.0.0` and the machine's FQ
 always appended to `no-proxy`, so local scrapes and the collector's internal telemetry
 bypass the proxy.
 
-A change to the model's proxy settings restarts the collector, so the new settings
-take effect immediately.
+The changes to the model's proxy settings are applied on the next hook to execute the reconciler.
 
 An invalid model proxy value is not applied: the unit blocks with a message naming the
 offending setting, and the collector keeps the previously applied proxy settings. A value is
