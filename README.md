@@ -41,7 +41,7 @@ the collector process. For example:
 $ juju model-config juju-https-proxy=http://squid.internal:3128
 ```
 
-> **Breaking change:** with a model proxy set, the collector's HTTP and gRPC exports to
+> Breaking change: with a model proxy set, the collector's HTTP and gRPC exports to
 > endpoints inside the model (COS Loki, Prometheus/Mimir, Tempo, other collectors) are
 > routed through the proxy, unless their addresses or CIDRs are listed in
 > `juju-no-proxy`. To stop proxying a destination, add it to `juju-no-proxy`:
