@@ -52,10 +52,10 @@ class SnapMap:
         },
         "node-exporter": {
             # (confinement, arch): revision
-            ("strict", "amd64"): 2154,  # v1.10.2
-            ("strict", "arm64"): 2157,  # v1.10.2
-            ("strict", "s390x"): 2158,  # v1.10.2
-            ("strict", "ppc64el"): 2155,  # v1.10.2
+            ("strict", "amd64"): 2334,  # v1.13.1
+            ("strict", "arm64"): 2333,  # v1.13.1
+            ("strict", "s390x"): 2336,  # v1.13.1
+            ("strict", "ppc64el"): 2335,  # v1.13.1
         },
     }
 
