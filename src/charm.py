@@ -415,6 +415,29 @@ class OpenTelemetryCollectorCharm(ops.CharmBase):
                 ),
                 pipelines=[f"logs/{self.unit.name}"],
             )
+        ## COS Agent log files (specified by glob)
+        # A subordinate only sees its own principal, so all entries share one topology.
+        log_file_entries = cos_agent.include_log_files_with_topology
+        log_file_globs = list(dict.fromkeys(glob for glob, _ in log_file_entries))
+        if log_file_globs:
+            principal = log_file_entries[0][1]
+            config_manager.config.add_component(
+                Component.receiver,
+                f"filelog/cos-agent/{self.unit.name}",
+                _filelog_receiver_config(
+                    include=log_file_globs,
+                    exclude=path_exclusions,
+                    attributes={
+                        "job": "cos-agent-log-files",
+                        "juju_application": principal.application,
+                        "juju_unit": principal.unit,
+                        "juju_model": principal.model,
+                        "juju_model_uuid": principal.model_uuid,
+                        "instance": socket.getfqdn(),
+                    },
+                ),
+                pipelines=[f"logs/{self.unit.name}"],
+            )
         ### Add /var/log scrape job
         # NOTE: var-log is an expensive receiver, avoid duplicating it with a unit identifier
         config_manager.config.add_component(
@@ -422,7 +445,7 @@ class OpenTelemetryCollectorCharm(ops.CharmBase):
             "filelog/var-log",
             _filelog_receiver_config(
                 include=["/var/log/**/*log"],
-                exclude=path_exclusions,
+                exclude=path_exclusions + log_file_globs,
                 attributes={
                     "job": "opentelemetry-collector-var-log",
                     "juju_application": topology.application,
