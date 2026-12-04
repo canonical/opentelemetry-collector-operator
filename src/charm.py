@@ -94,6 +94,7 @@ def _filelog_receiver_config(
     config = {
         "include": include,
         "start_at": "beginning",
+        "storage": "file_storage",
         "include_file_name": True,
         "include_file_path": True,
         "attributes": attributes,
