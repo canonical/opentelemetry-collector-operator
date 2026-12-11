@@ -378,19 +378,26 @@ class OpenTelemetryCollectorCharm(ops.CharmBase):
                 logger.error(e.message)
                 # TODO: should we fail loudly and error?
         slot_log_globs = cos_agent.include_slot_files
-        globs_by_owner: Dict[str, List[str]] = {}
-        for slot, globs in slot_log_globs.items():
-            owner = slot.split(":", 1)[0]
-            for glob in globs:
-                if glob not in globs_by_owner.setdefault(owner, []):
-                    globs_by_owner[owner].append(glob)
+        endpoints_with_topology = cos_agent.snap_log_endpoints_with_topology
+        slots_by_owner: Dict[str, Set[str]] = {}
+        for endpoint, _ in endpoints_with_topology:
+            slots_by_owner.setdefault(endpoint.owner, set()).add(endpoint.name)
         endpoint_owners = {
             endpoint.owner: {
                 "juju_application": topology.application,
                 "juju_unit": topology.unit,
             }
-            for endpoint, topology in cos_agent.snap_log_endpoints_with_topology
+            for endpoint, topology in endpoints_with_topology
         }
+        # Fstab entries identify the snap, not the slot. Only narrow its mounts when
+        # exactly one slot is declared; otherwise a filter could hide another slot's logs.
+        globs_by_owner = {}
+        for owner, slots in slots_by_owner.items():
+            if len(slots) == 1:
+                slot = next(iter(slots))
+                globs_by_owner[owner] = slot_log_globs.get(f"{owner}:{slot}")
+            elif any(f"{owner}:{slot}" in slot_log_globs for slot in slots):
+                logger.warning("Cannot apply slot log globs for %s: multiple slots are declared", owner)
         otelcol_fstab = SnapFstab(
             LocalPath("/var/lib/snapd/mount/snap.opentelemetry-collector.fstab")
         )
