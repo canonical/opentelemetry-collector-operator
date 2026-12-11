@@ -36,6 +36,7 @@ typically in the `__init__` method of your charm (the one which sends telemetry)
         recurse_rules_dirs: bool = False,
         log_slots: Optional[List[str]] = None,
         include_log_files: Optional[List[str]] = None,
+        include_slot_files: Optional[Dict[str, List[str]]] = None,
         dashboard_dirs: Optional[List[str]] = None,
         refresh_events: Optional[List] = None,
         tracing_protocols: Optional[List[str]] = None,
@@ -67,6 +68,12 @@ typically in the `__init__` method of your charm (the one which sends telemetry)
 - `include_log_files`: List of file glob patterns to scrape, in the form
   ["/var/log/my-app/*.log", ...]. Note that strictly-confined collector snaps will only have
   access to files matching declared (and connected) interfaces.
+
+- `include_slot_files`: Mapping of "snap-name:slot" to a list of glob patterns relative to the
+  mount root of that slot, in the form {"my-snap:logs": ["app/*.log"]}. When set, the collector
+  only reads matching files under the mount instead of the default "**" (everything).
+  Use this to avoid scraping rotated files, e.g. rotated logs named `app.log.1`, `app.log.2`, ...
+  Globs are validated: absolute paths and paths escaping the mount root are rejected.
 
 - `dashboard_dirs`: List of directories where the dashboards are stored in the Charmed Operator.
 
@@ -262,7 +269,7 @@ if TYPE_CHECKING:
 
 LIBID = "dc15fa84cef84ce58155fb84f6c6213a"
 LIBAPI = 0
-LIBPATCH = 28
+LIBPATCH = 29
 
 PYDEPS = ["cosl >= 0.0.50", "pydantic"]
 
@@ -271,6 +278,48 @@ DEFAULT_PEER_RELATION_NAME = "peers"
 
 logger = logging.getLogger(__name__)
 SnapEndpoint = namedtuple("SnapEndpoint", "owner, name")
+
+
+def _validated_slot_globs(mapping: Optional[Dict[str, List[str]]]) -> Dict[str, List[str]]:
+    """Validate a 'snap:slot' -> [glob, ...] mapping.
+
+    Globs must be relative to the snap slot's mount root. Absolute paths,
+    '..' segments and empty entries are rejected so a broken or malicious
+    principal cannot make the collector read outside the mount point.
+    Invalid entries are dropped with a warning; valid entries are
+    de-duplicated preserving order.
+    """
+    validated: Dict[str, List[str]] = {}
+    if not mapping:
+        return validated
+    if not isinstance(mapping, dict):
+        logger.warning("Ignoring include_slot_files: expected a dict, got %r", type(mapping).__name__)
+        return validated
+    for slot, patterns in mapping.items():
+        parts = slot.split(":") if isinstance(slot, str) else []
+        if len(parts) != 2 or not all(parts):
+            logger.warning("Ignoring include_slot_files entry %r: expected 'snap-name:slot-name'", slot)
+            continue
+        if not isinstance(patterns, list):
+            patterns = [patterns]
+        cleaned: List[str] = []
+        for pattern in patterns:
+            if not isinstance(pattern, str):
+                logger.warning("Ignoring non-string glob %r for %s", pattern, slot)
+                continue
+            segments = [seg for seg in pattern.strip().split("/") if seg not in ("", ".")]
+            if not segments or pattern.strip().startswith("/") or "\\" in pattern or ".." in segments:
+                logger.warning("Ignoring invalid include_slot_files glob %r for %s", pattern, slot)
+                continue
+            glob = "/".join(segments)
+            if glob not in cleaned:
+                cleaned.append(glob)
+        if cleaned:
+            validated.setdefault(slot, [])
+            for glob in cleaned:
+                if glob not in validated[slot]:
+                    validated[slot].append(glob)
+    return validated
 
 
 class TransportProtocolType(str, enum.Enum):
@@ -504,6 +553,7 @@ class CosAgentProviderUnitData(DatabagModel):  # type: ignore
     metrics_scrape_jobs: List[Dict]
     log_slots: List[str]
     include_log_files: Optional[List[str]] = None
+    include_slot_files: Optional[Dict[str, List[str]]] = None
 
     # Requested tracing protocols.
     tracing_protocols: Optional[List[str]] = None
@@ -635,6 +685,7 @@ class COSAgentProvider(Object):
         recurse_rules_dirs: bool = False,
         log_slots: Optional[List[str]] = None,
         include_log_files: Optional[List[str]] = None,
+        include_slot_files: Optional[Dict[str, List[str]]] = None,
         dashboard_dirs: Optional[List[str]] = None,
         refresh_events: Optional[List] = None,
         tracing_protocols: Optional[List[str]] = None,
@@ -658,6 +709,10 @@ class COSAgentProvider(Object):
             include_log_files: List of file glob patterns to scrape, in the form
                 ["/var/log/my-app/*.log", ...]. Note that strictly-confined collector snaps
                 will only have access to files matching declared (and connected) interfaces.
+            include_slot_files: Mapping of "snap-name:slot" to a list of glob patterns relative
+                to the mount root of that slot, in the form {"my-snap:logs": ["app/*.log"]}.
+                When set, the collector reads only files matching these globs under the mount
+                instead of "**". Absolute paths and paths escaping the mount root are rejected.
             dashboard_dirs: Directory where the dashboards are stored.
             refresh_events: List of events on which to refresh relation data.
             tracing_protocols: List of protocols that the charm will be using for sending traces.
@@ -681,6 +736,7 @@ class COSAgentProvider(Object):
         self._recursive = recurse_rules_dirs
         self._log_slots = log_slots or []
         self._include_log_files = include_log_files or []
+        self._include_slot_files = _validated_slot_globs(include_slot_files)
         self._dashboard_dirs = dashboard_dirs
         self._refresh_events = refresh_events or [self._charm.on.config_changed]
         self._tracing_protocols = tracing_protocols
@@ -710,6 +766,7 @@ class COSAgentProvider(Object):
                         metrics_scrape_jobs=self._scrape_jobs,
                         log_slots=self._log_slots,
                         include_log_files=self._include_log_files,
+                        include_slot_files=self._include_slot_files or None,
                         tracing_protocols=self._tracing_protocols,
                     )
                     relation.data[self._charm.unit][data.KEY] = data.json()
@@ -1383,6 +1440,22 @@ class COSAgentRequirer(Object):
             for data, topology in self._remote_data
             for log_file in data.include_log_files or []
         ]
+
+    @property
+    def include_slot_files(self) -> Dict[str, List[str]]:
+        """Fetch per-slot log file globs declared by related principals.
+
+        Returns a mapping of "snap-name:slot" to a de-duplicated list of glob patterns
+        relative to the slot's mount root. Invalid entries are dropped.
+        """
+        merged: Dict[str, List[str]] = {}
+        for data, _ in self._remote_data:
+            for slot, globs in _validated_slot_globs(data.include_slot_files).items():
+                for glob in globs:
+                    slot_globs = merged.setdefault(slot, [])
+                    if glob not in slot_globs:
+                        slot_globs.append(glob)
+        return merged
 
     @property
     def logs_alerts(self) -> Dict[str, Any]:
