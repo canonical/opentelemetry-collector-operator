@@ -377,13 +377,27 @@ class OpenTelemetryCollectorCharm(ops.CharmBase):
                 logger.error(f"error connecting plug {plug} to opentelemetry-collector:logs")
                 logger.error(e.message)
                 # TODO: should we fail loudly and error?
+        slot_log_globs = cos_agent.include_slot_files
+        endpoints_with_topology = cos_agent.snap_log_endpoints_with_topology
+        slots_by_owner: Dict[str, Set[str]] = {}
+        for endpoint, _ in endpoints_with_topology:
+            slots_by_owner.setdefault(endpoint.owner, set()).add(endpoint.name)
         endpoint_owners = {
             endpoint.owner: {
                 "juju_application": topology.application,
                 "juju_unit": topology.unit,
             }
-            for endpoint, topology in cos_agent.snap_log_endpoints_with_topology
+            for endpoint, topology in endpoints_with_topology
         }
+        # Fstab entries identify the snap, not the slot. Only narrow its mounts when
+        # exactly one slot is declared; otherwise a filter could hide another slot's logs.
+        globs_by_owner = {}
+        for owner, slots in slots_by_owner.items():
+            if len(slots) == 1:
+                slot = next(iter(slots))
+                globs_by_owner[owner] = slot_log_globs.get(f"{owner}:{slot}")
+            elif any(f"{owner}:{slot}" in slot_log_globs for slot in slots):
+                logger.warning("Cannot apply slot log globs for %s: multiple slots are declared", owner)
         otelcol_fstab = SnapFstab(
             LocalPath("/var/lib/snapd/mount/snap.opentelemetry-collector.fstab")
         )
@@ -392,15 +406,19 @@ class OpenTelemetryCollectorCharm(ops.CharmBase):
             if fstab_entry.owner not in endpoint_owners.keys():
                 continue
 
+            owner_globs = globs_by_owner.get(fstab_entry.owner)
+            if owner_globs:
+                include = [f"{fstab_entry.target}/{glob}" for glob in owner_globs]
+            elif fstab_entry:
+                include = [f"{fstab_entry.target}/**"]
+            else:
+                include = ["/snap/opentelemetry-collector/current/shared-logs/**"]
+
             config_manager.config.add_component(
                 Component.receiver,
                 f"filelog/{fstab_entry.owner}-{fstab_entry.relative_target}/{self.unit.name}",
                 _filelog_receiver_config(
-                    include=[
-                        f"{fstab_entry.target}/**"
-                        if fstab_entry
-                        else "/snap/opentelemetry-collector/current/shared-logs/**"
-                    ],
+                    include=include,
                     exclude=path_exclusions,
                     attributes={
                         "job": f"{fstab_entry.owner}-{fstab_entry.relative_target}",
