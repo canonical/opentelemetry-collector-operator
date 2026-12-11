@@ -377,6 +377,13 @@ class OpenTelemetryCollectorCharm(ops.CharmBase):
                 logger.error(f"error connecting plug {plug} to opentelemetry-collector:logs")
                 logger.error(e.message)
                 # TODO: should we fail loudly and error?
+        slot_log_globs = cos_agent.include_slot_files
+        globs_by_owner: Dict[str, List[str]] = {}
+        for slot, globs in slot_log_globs.items():
+            owner = slot.split(":", 1)[0]
+            for glob in globs:
+                if glob not in globs_by_owner.setdefault(owner, []):
+                    globs_by_owner[owner].append(glob)
         endpoint_owners = {
             endpoint.owner: {
                 "juju_application": topology.application,
@@ -392,15 +399,19 @@ class OpenTelemetryCollectorCharm(ops.CharmBase):
             if fstab_entry.owner not in endpoint_owners.keys():
                 continue
 
+            owner_globs = globs_by_owner.get(fstab_entry.owner)
+            if owner_globs:
+                include = [f"{fstab_entry.target}/{glob}" for glob in owner_globs]
+            elif fstab_entry:
+                include = [f"{fstab_entry.target}/**"]
+            else:
+                include = ["/snap/opentelemetry-collector/current/shared-logs/**"]
+
             config_manager.config.add_component(
                 Component.receiver,
                 f"filelog/{fstab_entry.owner}-{fstab_entry.relative_target}/{self.unit.name}",
                 _filelog_receiver_config(
-                    include=[
-                        f"{fstab_entry.target}/**"
-                        if fstab_entry
-                        else "/snap/opentelemetry-collector/current/shared-logs/**"
-                    ],
+                    include=include,
                     exclude=path_exclusions,
                     attributes={
                         "job": f"{fstab_entry.owner}-{fstab_entry.relative_target}",
