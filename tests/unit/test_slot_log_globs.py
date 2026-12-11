@@ -49,9 +49,9 @@ def _state(include_slot_files, config=None, log_slots=None, include_slot_files_k
     )
 
 
-def _mock_fstab(tmp_path):
+def _mock_fstab(tmp_path, fstab=FSTAB):
     fstab_path = tmp_path / "mock.fstab"
-    fstab_path.write_text(FSTAB)
+    fstab_path.write_text(fstab)
     return SnapFstab(fstab_path)
 
 
@@ -61,8 +61,8 @@ def _snap_receiver(cfg):
     return cfg["receivers"][names[0]]
 
 
-def _run(ctx, tmp_path, state):
-    with patch("charm.SnapFstab", return_value=_mock_fstab(tmp_path)):
+def _run(ctx, tmp_path, state, fstab=FSTAB):
+    with patch("charm.SnapFstab", return_value=_mock_fstab(tmp_path, fstab)):
         ctx.run(ctx.on.update_status(), state=state)
 
 
@@ -159,3 +159,60 @@ def test_slot_globs_combine_with_path_exclude(ctx, unit_name, config_folder, tmp
     receiver = _snap_receiver(cfg)
     assert receiver["include"] == [f"{TARGET}/patroni/*.log"]
     assert "*.gz" in receiver["exclude"]
+
+
+# Representative separate bind mounts. Slot identity is not present in fstab.
+MOUNT_NAMES = ("patroni", "postgresql", "pgbackrest", "pgbouncer")
+MOUNT_TARGETS = [f"/snap/grafana-agent/123/shared-logs/{name}" for name in MOUNT_NAMES]
+FOUR_MOUNTS = "".join(
+    f"/var/snap/charmed-postgresql/common/logs/{name} {target} none bind,ro 0 0\n"
+    for name, target in zip(MOUNT_NAMES, MOUNT_TARGETS)
+)
+
+
+def _snap_includes(cfg):
+    return sorted(
+        receiver["include"]
+        for name, receiver in cfg["receivers"].items()
+        if name.startswith("filelog/charmed-postgresql")
+    )
+
+
+def test_slot_globs_are_relative_to_each_of_four_mounts(ctx, unit_name, config_folder, tmp_path):
+    state = _state({"charmed-postgresql:logs": ["*.log", "*.json"]})
+    _run(ctx, tmp_path, state, FOUR_MOUNTS)
+    cfg = get_otelcol_config_file(unit_name, config_folder)
+    assert _snap_includes(cfg) == sorted(
+        [[f"{target}/*.log", f"{target}/*.json"] for target in MOUNT_TARGETS]
+    )
+
+
+@pytest.mark.parametrize(
+    "globs",
+    [
+        {"charmed-postgresql:logs": ["*.log"]},
+        {"charmed-postgresql:logs": ["*.log"], "charmed-postgresql:audit": ["audit.log"]},
+        {"charmed-postgresql:logs": ["*.log"], "charmed-postgresql:audit": []},
+    ],
+)
+def test_multiple_slots_keep_all_four_mounts_unfiltered(
+    ctx, unit_name, config_folder, tmp_path, globs
+):
+    state = _state(globs, log_slots=["charmed-postgresql:logs", "charmed-postgresql:audit"])
+    _run(ctx, tmp_path, state, FOUR_MOUNTS)
+    cfg = get_otelcol_config_file(unit_name, config_folder)
+    assert _snap_includes(cfg) == sorted([[f"{target}/**"] for target in MOUNT_TARGETS])
+
+
+def test_undeclared_slot_of_same_snap_does_not_filter(ctx, unit_name, config_folder, tmp_path):
+    state = _state({"charmed-postgresql:audit": ["audit.log"]})
+    _run(ctx, tmp_path, state, FOUR_MOUNTS)
+    cfg = get_otelcol_config_file(unit_name, config_folder)
+    assert _snap_includes(cfg) == sorted([[f"{target}/**"] for target in MOUNT_TARGETS])
+
+
+def test_undeclared_slot_does_not_modify_declared_filter(ctx, unit_name, config_folder, tmp_path):
+    state = _state({"charmed-postgresql:logs": ["*.log"], "charmed-postgresql:audit": ["audit*"]})
+    _run(ctx, tmp_path, state, FOUR_MOUNTS)
+    cfg = get_otelcol_config_file(unit_name, config_folder)
+    assert _snap_includes(cfg) == sorted([[f"{target}/*.log"] for target in MOUNT_TARGETS])

@@ -35,11 +35,12 @@ typically in the `__init__` method of your charm (the one which sends telemetry)
         logs_rules_dir: str = "./src/loki_alert_rules",
         recurse_rules_dirs: bool = False,
         log_slots: Optional[List[str]] = None,
-        include_log_files: Optional[List[str]] = None,
-        include_slot_files: Optional[Dict[str, List[str]]] = None,
         dashboard_dirs: Optional[List[str]] = None,
         refresh_events: Optional[List] = None,
         tracing_protocols: Optional[List[str]] = None,
+        *,
+        include_log_files: Optional[List[str]] = None,
+        include_slot_files: Optional[Dict[str, List[str]]] = None,
         scrape_configs: Optional[Union[List[Dict], Callable]] = None,
     ):
 ```
@@ -70,10 +71,11 @@ typically in the `__init__` method of your charm (the one which sends telemetry)
   access to files matching declared (and connected) interfaces.
 
 - `include_slot_files`: Mapping of "snap-name:slot" to a list of glob patterns relative to the
-  mount root of that slot, in the form {"my-snap:logs": ["app/*.log"]}. When set, the collector
-  only reads matching files under the mount instead of the default "**" (everything).
-  Use this to avoid scraping rotated files, e.g. rotated logs named `app.log.1`, `app.log.2`, ...
-  Globs are validated: absolute paths and paths escaping the mount root are rejected.
+  mount root of each mount for that slot, in the form {"my-snap:logs": ["*.log"]}. Declare the
+  slot in `log_slots` as well. The collector applies these patterns to each mount only when it can
+  unambiguously associate mounts with the slot. If multiple slots of the same snap are declared,
+  it retains the default "**" (everything). Absolute paths and paths escaping the mount root
+  are rejected.
 
 - `dashboard_dirs`: List of directories where the dashboards are stored in the Charmed Operator.
 
@@ -684,12 +686,12 @@ class COSAgentProvider(Object):
         logs_rules_dir: str = "./src/loki_alert_rules",
         recurse_rules_dirs: bool = False,
         log_slots: Optional[List[str]] = None,
-        include_log_files: Optional[List[str]] = None,
-        include_slot_files: Optional[Dict[str, List[str]]] = None,
         dashboard_dirs: Optional[List[str]] = None,
         refresh_events: Optional[List] = None,
         tracing_protocols: Optional[List[str]] = None,
         *,
+        include_log_files: Optional[List[str]] = None,
+        include_slot_files: Optional[Dict[str, List[str]]] = None,
         scrape_configs: Optional[Union[List[dict], Callable[[], List[Dict[str, Any]]]]] = None,
         extra_alert_groups: Optional[Callable[[], Dict[str, Any]]] = None,
     ):
@@ -710,9 +712,10 @@ class COSAgentProvider(Object):
                 ["/var/log/my-app/*.log", ...]. Note that strictly-confined collector snaps
                 will only have access to files matching declared (and connected) interfaces.
             include_slot_files: Mapping of "snap-name:slot" to a list of glob patterns relative
-                to the mount root of that slot, in the form {"my-snap:logs": ["app/*.log"]}.
-                When set, the collector reads only files matching these globs under the mount
-                instead of "**". Absolute paths and paths escaping the mount root are rejected.
+                to each mount root of that slot, in the form {"my-snap:logs": ["*.log"]}.
+                The slot must be declared in log_slots. If multiple slots of the same snap are
+                declared, the collector falls back to "**" because mounts cannot be attributed
+                to slots. Absolute paths and paths escaping the mount root are rejected.
             dashboard_dirs: Directory where the dashboards are stored.
             refresh_events: List of events on which to refresh relation data.
             tracing_protocols: List of protocols that the charm will be using for sending traces.
@@ -1446,16 +1449,24 @@ class COSAgentRequirer(Object):
         """Fetch per-slot log file globs declared by related principals.
 
         Returns a mapping of "snap-name:slot" to a de-duplicated list of glob patterns
-        relative to the slot's mount root. Invalid entries are dropped.
+        relative to each mount root. Ignore undeclared slots and retain the default for
+        slots that any declaring principal leaves unfiltered.
         """
         merged: Dict[str, List[str]] = {}
+        unfiltered: Set[str] = set()
         for data, _ in self._remote_data:
-            for slot, globs in _validated_slot_globs(data.include_slot_files).items():
+            declared = set(data.log_slots or [])
+            validated = _validated_slot_globs(data.include_slot_files)
+            unfiltered.update(declared - validated.keys())
+            for slot, globs in validated.items():
+                if slot not in declared:
+                    logger.warning("Ignoring include_slot_files for undeclared slot %s", slot)
+                    continue
                 for glob in globs:
                     slot_globs = merged.setdefault(slot, [])
                     if glob not in slot_globs:
                         slot_globs.append(glob)
-        return merged
+        return {slot: globs for slot, globs in merged.items() if slot not in unfiltered}
 
     @property
     def logs_alerts(self) -> Dict[str, Any]:
