@@ -105,3 +105,51 @@ def test_no_log_files_no_receiver_and_var_log_unchanged(
     # AND var-log is unchanged
     assert cfg["receivers"]["filelog/var-log"]["exclude"] == [""]
 
+
+
+def test_malformed_log_files_are_dropped_without_losing_the_databag(ctx, unit_name, config_folder):
+    """Scenario: invalid entries are ignored and valid ones are still scraped."""
+    # GIVEN a principal declaring valid and malformed entries
+    state = _state(["/opt/app/app.log", "", "   ", 123, "relative/*.log", None])
+
+    # WHEN any event executes the reconciler
+    ctx.run(ctx.on.update_status(), state=state)
+
+    # THEN only the valid entry is scraped
+    cfg = get_otelcol_config_file(unit_name, config_folder)
+    assert cfg["receivers"]["filelog/cos-agent/otelcol/0"]["include"] == ["/opt/app/app.log"]
+    # AND var-log excludes only the valid entry
+    assert cfg["receivers"]["filelog/var-log"]["exclude"] == ["", "/opt/app/app.log"]
+
+
+def test_only_malformed_log_files_yield_no_receiver(ctx, unit_name, config_folder):
+    """Scenario: a principal declaring only invalid entries gets no cos-agent receiver."""
+    # GIVEN a principal declaring only malformed entries
+    state = _state(["", 123])
+
+    # WHEN any event executes the reconciler
+    ctx.run(ctx.on.update_status(), state=state)
+
+    # THEN no cos-agent filelog receiver exists
+    cfg = get_otelcol_config_file(unit_name, config_folder)
+    assert not [k for k in cfg["receivers"] if k.startswith("filelog/cos-agent")]
+    assert cfg["receivers"]["filelog/var-log"]["exclude"] == [""]
+
+
+def test_removing_log_files_removes_receiver_and_var_log_exclusion(
+    ctx, unit_name, config_folder
+):
+    """Scenario: when the principal stops declaring log files, the receiver and exclusion go away."""
+    # GIVEN a principal that declared a log file
+    ctx.run(ctx.on.update_status(), state=_state(["/var/log/pg/*.log"]))
+    cfg = get_otelcol_config_file(unit_name, config_folder)
+    assert "filelog/cos-agent/otelcol/0" in cfg["receivers"]
+
+    # WHEN the principal removes `include_log_files`
+    ctx.run(ctx.on.update_status(), state=_state([]))
+
+    # THEN the cos-agent receiver is gone and var-log no longer excludes the glob
+    cfg = get_otelcol_config_file(unit_name, config_folder)
+    assert "filelog/cos-agent/otelcol/0" not in cfg["receivers"]
+    assert "filelog/cos-agent/otelcol/0" not in cfg["service"]["pipelines"]["logs/otelcol/0"]["receivers"]
+    assert cfg["receivers"]["filelog/var-log"]["exclude"] == [""]

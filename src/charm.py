@@ -419,7 +419,7 @@ class OpenTelemetryCollectorCharm(ops.CharmBase):
         # A subordinate only sees its own principal, so all entries share one topology.
         log_file_entries = cos_agent.include_log_files_with_topology
         log_file_globs = list(dict.fromkeys(glob for glob, _ in log_file_entries))
-        if log_file_globs:
+        if log_file_entries:
             principal = log_file_entries[0][1]
             config_manager.config.add_component(
                 Component.receiver,
