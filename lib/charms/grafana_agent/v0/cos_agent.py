@@ -35,6 +35,7 @@ typically in the `__init__` method of your charm (the one which sends telemetry)
         logs_rules_dir: str = "./src/loki_alert_rules",
         recurse_rules_dirs: bool = False,
         log_slots: Optional[List[str]] = None,
+        include_log_files: Optional[List[str]] = None,
         dashboard_dirs: Optional[List[str]] = None,
         refresh_events: Optional[List[BoundEvent]] = None,
         tracing_protocols: Optional[List[str]] = None,
@@ -62,6 +63,14 @@ typically in the `__init__` method of your charm (the one which sends telemetry)
   search alert rules files recursively in the previous two directories or not.
 
 - `log_slots`: Snap slots to connect to for scraping logs in the form ["snap-name:slot", ...].
+
+- `include_log_files`: List of absolute file glob patterns to scrape, in the form
+  ["/var/log/my-app/*.log", ...]. Note that strictly-confined collector snaps will only have
+  access to files matching declared (and connected) interfaces. Files matched by these globs
+  are labelled with the principal's topology and are not scraped again by the collector's
+  generic `/var/log` scraping, so avoid broad globs such as `/var/log/**/*.log`: they would
+  take over (and re-label) every log file under `/var/log`. Non-string, empty and
+  non-absolute entries are ignored by the requirer.
 
 - `dashboard_dirs`: List of directories where the dashboards are stored in the Charmed Operator.
 
@@ -111,6 +120,7 @@ class TelemetryProviderCharm(CharmBase):
             logs_rules_dir="./src/alert_rules/loki",
             recursive_rules_dir=True,
             log_slots=["my-app:slot"],
+            include_log_files=["/var/log/my-app/*.log"],
             dashboard_dirs=["./src/dashboards_1", "./src/dashboards_2"],
             refresh_events=[self.on.update_status, self.on.upgrade_charm],
             tracing_protocols=["otlp_http", "otlp_grpc"],
@@ -258,7 +268,7 @@ if TYPE_CHECKING:
 
 LIBID = "dc15fa84cef84ce58155fb84f6c6213a"
 LIBAPI = 0
-LIBPATCH = 28
+LIBPATCH = 29
 
 PYDEPS = ["cosl >= 0.0.50", "pydantic"]
 
@@ -499,6 +509,9 @@ class CosAgentProviderUnitData(DatabagModel):  # type: ignore
     # this data does not need to be forwarded to the gagent leader
     metrics_scrape_jobs: List[Dict]
     log_slots: List[str]
+    # Entries are validated leniently (see COSAgentRequirer.include_log_files_with_topology) so that
+    # one malformed entry does not invalidate the whole databag.
+    include_log_files: Optional[List[Any]] = None
 
     # Requested tracing protocols.
     tracing_protocols: Optional[List[str]] = None
@@ -629,6 +642,7 @@ class COSAgentProvider(Object):
         logs_rules_dir: str = "./src/loki_alert_rules",
         recurse_rules_dirs: bool = False,
         log_slots: Optional[List[str]] = None,
+        include_log_files: Optional[List[str]] = None,
         dashboard_dirs: Optional[List[str]] = None,
         refresh_events: Optional[List[BoundEvent]] = None,
         tracing_protocols: Optional[List[str]] = None,
@@ -649,6 +663,12 @@ class COSAgentProvider(Object):
             recurse_rules_dirs: Whether to recurse into rule paths.
             log_slots: Snap slots to connect to for scraping logs
                 in the form ["snap-name:slot", ...].
+            include_log_files: List of absolute file glob patterns to scrape, in the form
+                ["/var/log/my-app/*.log", ...]. Note that strictly-confined collector snaps
+                will only have access to files matching declared (and connected) interfaces.
+                Matched files are not scraped again by the collector's generic `/var/log`
+                scraping, so avoid broad globs such as `/var/log/**/*.log`: they would take
+                over (and re-label) every log file under `/var/log`.
             dashboard_dirs: Directory where the dashboards are stored.
             refresh_events: List of `BoundEvent`s (e.g. `[self.on.update_status]`) on which to
                 refresh relation data. Defaults to `[charm.on.config_changed]`.
@@ -672,6 +692,7 @@ class COSAgentProvider(Object):
         self._logs_rules = logs_rules_dir
         self._recursive = recurse_rules_dirs
         self._log_slots = log_slots or []
+        self._include_log_files = include_log_files or []
         self._dashboard_dirs = dashboard_dirs
         self._refresh_events = refresh_events or [self._charm.on.config_changed]
         self._tracing_protocols = tracing_protocols
@@ -700,6 +721,7 @@ class COSAgentProvider(Object):
                         dashboards=self._dashboards,
                         metrics_scrape_jobs=self._scrape_jobs,
                         log_slots=self._log_slots,
+                        include_log_files=self._include_log_files,
                         tracing_protocols=self._tracing_protocols,
                     )
                     relation.data[self._charm.unit][data.KEY] = data.json()
@@ -1365,6 +1387,19 @@ class COSAgentRequirer(Object):
                 endpoints.append((endpoint, topology))
 
         return endpoints
+
+    @property
+    def include_log_files_with_topology(self) -> List[Tuple[str, JujuTopology]]:
+        """Fetch log file globs and charm topology for each related principal.
+
+        Entries that are not strings, or that are empty or not absolute paths, are dropped.
+        """
+        return [
+            (log_file.strip(), topology)
+            for data, topology in self._remote_data
+            for log_file in data.include_log_files or []
+            if isinstance(log_file, str) and log_file.strip().startswith("/")
+        ]
 
     @property
     def logs_alerts(self) -> Dict[str, Any]:
