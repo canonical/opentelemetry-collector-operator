@@ -249,7 +249,9 @@ config:
       default: false
     path_exclude:
       description: >
-        Glob for a set of log files present in `/var/log` that should be ignored by OpenTelemetry Collector.
+        Glob for a set of log files that should be ignored by OpenTelemetry Collector. This applies to the
+        logs scraped from `/var/log`, and also to log files declared by a principal charm over `cos-agent`
+        (`include_log_files`), which may be located anywhere on disk.
 
         For example, `/var/log/**/{app_one,app_two}.log` will result in the agent ignoring both
         `/var/log/app_one.log` and `/var/log/app_two.log`.
