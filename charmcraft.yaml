@@ -264,6 +264,19 @@ config:
         config to `/var/log/test/**`.
       type: string
       default: ""
+    exclude_older_than:
+      description: >
+        Ignore log files whose last modification time is older than this duration, for all log files
+        scraped by OpenTelemetry Collector (`/var/log`, snap log slots, and files declared by a principal
+        charm over `cos-agent`). Maps to the `exclude_older_than` option of the filelog receiver.
+        Files are evaluated on every poll, so a file that is modified again is picked up again.
+
+        The value is a duration made of one or more `<number><unit>` segments, with units
+        ns, us, ms, s, m, h. For example `24h`, `90m` or `1h30m`.
+
+        Leave empty (the default) to not exclude any file based on age.
+      type: string
+      default: ""
     # Tracing config options
     always_enable_zipkin:
       description: >
