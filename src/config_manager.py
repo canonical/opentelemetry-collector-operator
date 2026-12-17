@@ -77,7 +77,24 @@ def tail_sampling_config(
                   type: probabilistic
                   probabilistic:
                     sampling_percentage: {tracing_sampling_rate_charm}
-          # NOTE: this is the exact inverse match of the charm tracing policy
+          # Charms traced with ops[tracing] set the "charm" resource attribute and use the app
+          # name as service.name, without the "-charm" suffix that the charm_tracing library adds
+          - name: ops-charm-traces-policy
+            type: and
+            and:
+              and_sub_policy:
+                - name: charm-attribute-policy
+                  type: string_attribute
+                  string_attribute:
+                    key: charm
+                    values:
+                    - ".+"
+                    enabled_regex_matching: true
+                - name: probabilistic-policy
+                  type: probabilistic
+                  probabilistic:
+                    sampling_percentage: {tracing_sampling_rate_charm}
+          # NOTE: this is the exact inverse match of the charm tracing policies
           - name: workload-traces-policy
             type: and
             and:
@@ -88,6 +105,14 @@ def tail_sampling_config(
                     key: service.name
                     values:
                     - ".+-charm"
+                    enabled_regex_matching: true
+                    invert_match: true
+                - name: charm-attribute-policy
+                  type: string_attribute
+                  string_attribute:
+                    key: charm
+                    values:
+                    - ".+"
                     enabled_regex_matching: true
                     invert_match: true
                 - name: probabilistic-policy
@@ -522,8 +547,10 @@ class ConfigManager:
             sampling_rate_error: Sampling rate (0-100) for error traces
 
         Note:
-            Error traces are identified by their status code, while charm vs workload
-            traces are distinguished by the 'service.name' attribute.
+            Error traces are identified by their status code. Charm traces are identified by
+            the 'charm' resource attribute (set by ops[tracing]) or by a 'service.name' of the
+            form '<app>-charm' (set by the charm_tracing library). All other traces are
+            workload traces.
         """
         self.config.add_component(
             Component.processor,

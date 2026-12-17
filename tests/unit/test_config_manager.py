@@ -4,6 +4,7 @@
 """Feature: Opentelemetry-collector config builder."""
 
 import copy
+import re
 
 import pytest
 import yaml
@@ -95,6 +96,51 @@ def test_add_traces_forwarding_multiple_endpoints():
     ]
     assert "otlphttp/rel-0/send-traces" in pipeline_exporters
     assert "otlphttp/rel-1/send-traces" in pipeline_exporters
+
+
+def _sampling_rates(policies, resource_attributes):
+    """Return the rates of the sampling policies that match an error-free trace."""
+
+    def matches(sub_policy):
+        if sub_policy["type"] == "status_code":
+            return False  # the trace has no error spans
+        rule = sub_policy["string_attribute"]
+        value = resource_attributes.get(rule["key"])
+        found = value is not None and any(re.search(p, value) for p in rule["values"])
+        return found != rule.get("invert_match", False)
+
+    rates = []
+    for policy in policies:
+        sub_policies = policy["and"]["and_sub_policy"]
+        if all(matches(sub) for sub in sub_policies if sub["type"] != "probabilistic"):
+            rates += [
+                sub["probabilistic"]["sampling_percentage"]
+                for sub in sub_policies
+                if sub["type"] == "probabilistic"
+            ]
+    return rates
+
+
+@pytest.mark.parametrize(
+    "resource_attributes, expected_rates",
+    [
+        ({"service.name": "loki", "charm": "loki-coordinator-k8s"}, [42]),
+        ({"service.name": "loki-charm"}, [42]),
+        ({"service.name": "loki-all", "juju_charm": "loki-worker-k8s"}, [7]),
+    ],
+    ids=["charm-ops-tracing", "charm-charm-tracing-lib", "workload"],
+)
+def test_add_traces_processing_samples_by_trace_kind(
+    config_manager, resource_attributes, expected_rates
+):
+    # GIVEN different sampling rates for charm, workload and error traces
+    config_manager.add_traces_processing(
+        sampling_rate_charm=42, sampling_rate_workload=7, sampling_rate_error=99
+    )
+    policies = config_manager.config._config["processors"]["tail_sampling"]["policies"]
+    # WHEN a trace without errors has these resource attributes
+    # THEN it is sampled only at the rate for its kind
+    assert _sampling_rates(policies, resource_attributes) == expected_rates
 
 
 def test_add_remote_write():
