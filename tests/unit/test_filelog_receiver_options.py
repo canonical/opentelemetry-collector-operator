@@ -9,7 +9,10 @@ from ops.testing import PeerRelation, State, SubordinateRelation
 from charms.grafana_agent.v0.cos_agent import CosAgentProviderUnitData
 from helpers import get_otelcol_config_file
 
-INVALID_DURATION_MESSAGE = "The exclude_older_than config requires a duration such as '24h' or '1h30m'."
+INVALID_DURATION_MESSAGE = (
+    "The exclude_older_than config requires a positive duration of at most 2562047h, "
+    "such as '24h' or '1h30m'."
+)
 
 
 def _cos_agent_state(include_log_files, config=None) -> State:
@@ -71,7 +74,23 @@ def test_exclude_older_than_applied_to_filelog_receivers(ctx, unit_name, config_
     assert cfg["receivers"][f"filelog/cos-agent/{unit_name}"]["exclude_older_than"] == "24h"
 
 
-@pytest.mark.parametrize("value", ["1", "h", "1d", "1 h", "abc"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "1",
+        "h",
+        "1d",
+        "1 h",
+        "abc",
+        "0s",
+        "0h",
+        "0.0h",
+        "0h0m",
+        "2562048h",
+        "99999999h",
+        "2562047h1h",
+    ],
+)
 def test_invalid_exclude_older_than_blocks(ctx, value):
     """Scenario: a value which is not a Go duration blocks the charm."""
     # GIVEN an invalid exclude_older_than
@@ -85,7 +104,7 @@ def test_invalid_exclude_older_than_blocks(ctx, value):
     assert out.unit_status.message == INVALID_DURATION_MESSAGE
 
 
-@pytest.mark.parametrize("value", ["90m", "1h30m", "1.5h", "500ms"])
+@pytest.mark.parametrize("value", ["90m", "1h30m", "1.5h", "500ms", "2562047h", "1ns"])
 def test_valid_exclude_older_than_durations(ctx, unit_name, config_folder, value):
     """Scenario: valid Go durations are accepted and rendered verbatim."""
     # GIVEN a valid exclude_older_than

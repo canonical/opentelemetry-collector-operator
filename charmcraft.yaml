@@ -269,10 +269,17 @@ config:
         Ignore log files whose last modification time is older than this duration, for all log files
         scraped by OpenTelemetry Collector (`/var/log`, snap log slots, and files declared by a principal
         charm over `cos-agent`). Maps to the `exclude_older_than` option of the filelog receiver.
-        Files are evaluated on every poll, so a file that is modified again is picked up again.
+
+        WARNING: The filelog receiver runs with `start_at: beginning` and discards a file's stored
+        offset 3 poll cycles (3s) after it stops matching. If a file is excluded for exceeding
+        `exclude_older_than` and is later written to again (for example, a low-traffic file under
+        `/var/log`), the collector will re-read it from the beginning and ship duplicate log entries
+        to Loki. Choose a duration longer than the longest idle gap of files that are written to
+        intermittently.
 
         The value is a duration made of one or more `<number><unit>` segments, with units
-        ns, us, ms, s, m, h. For example `24h`, `90m` or `1h30m`.
+        ns, us, ms, s, m, h. It must be greater than zero and at most 2562047h.
+        For example `24h`, `90m` or `1h30m`.
 
         Leave empty (the default) to not exclude any file based on age.
       type: string
