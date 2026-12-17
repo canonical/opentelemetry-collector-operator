@@ -9,6 +9,7 @@ import re
 import shutil
 import socket
 import subprocess
+from decimal import Decimal
 from pathlib import Path
 
 from typing import Any, Dict, List, Mapping, Optional, Set, cast
@@ -60,6 +61,31 @@ from snap_management import (
 # Log messages can be retrieved using juju debug-log
 logger = logging.getLogger(__name__)
 VALID_LOG_LEVELS = ["info", "debug", "warning", "error", "critical"]
+# Go duration made of <number><unit> segments (no days; `µs` deliberately not accepted)
+FILELOG_DURATION_PATTERN = r"^(\d+(\.\d+)?(ns|us|ms|s|m|h))+$"
+FILELOG_DURATION_SEGMENT = re.compile(r"(\d+(?:\.\d+)?)(ns|us|ms|s|m|h)")
+_NS_PER_UNIT = {
+    "ns": 1,
+    "us": 1_000,
+    "ms": 1_000_000,
+    "s": 1_000_000_000,
+    "m": 60_000_000_000,
+    "h": 3_600_000_000_000,
+}
+# Go's time.ParseDuration overflows past 2562047h47m16s and the collector then fails to start
+FILELOG_MAX_DURATION_HOURS = 2562047
+FILELOG_MAX_DURATION_NS = FILELOG_MAX_DURATION_HOURS * _NS_PER_UNIT["h"]
+
+
+def is_valid_filelog_duration(value: str) -> bool:
+    """Whether `value` is a Go duration of at least 1ns and at most FILELOG_MAX_DURATION_HOURS."""
+    if not re.fullmatch(FILELOG_DURATION_PATTERN, value):
+        return False
+    total_ns = sum(
+        Decimal(number) * _NS_PER_UNIT[unit]
+        for number, unit in FILELOG_DURATION_SEGMENT.findall(value)
+    )
+    return 1 <= total_ns <= FILELOG_MAX_DURATION_NS
 
 
 def validate_cert(cert: str) -> bool:
@@ -90,12 +116,16 @@ def validate_private_key(key: str) -> bool:
 
 # TODO: move this method outside of charm.py together with the cos-agent integrations
 def _filelog_receiver_config(
-    include: List[str], exclude: List[str], attributes: Dict[str, Optional[str]]
+    include: List[str],
+    exclude: List[str],
+    attributes: Dict[str, Optional[str]],
+    exclude_older_than: str = "",
 ) -> Dict[str, Any]:
     """Build the config for the filelog receiver."""
-    config = {
+    config: Dict[str, Any] = {
         "include": include,
         "start_at": "beginning",
+        "poll_interval": "1s",
         "storage": "file_storage",
         "include_file_name": True,
         "include_file_path": True,
@@ -117,6 +147,8 @@ def _filelog_receiver_config(
     }
     if exclude:
         config["exclude"] = exclude
+    if exclude_older_than:
+        config["exclude_older_than"] = exclude_older_than
     return config
 
 
@@ -255,6 +287,15 @@ class OpenTelemetryCollectorCharm(ops.CharmBase):
                     f"The {name} config requires format: '\\d+[ywdhms]'."
                 )
                 return
+
+        # Filelog receiver max file age; empty means disabled
+        exclude_older_than = cast(str, self.config.get("exclude_older_than", "")).strip()
+        if exclude_older_than and not is_valid_filelog_duration(exclude_older_than):
+            self.unit.status = BlockedStatus(
+                "The exclude_older_than config requires a positive duration of at most "
+                f"{FILELOG_MAX_DURATION_HOURS}h, such as '24h' or '1h30m'."
+            )
+            return
 
         # Parse port overrides from Juju config
         try:
@@ -402,6 +443,7 @@ class OpenTelemetryCollectorCharm(ops.CharmBase):
                         else "/snap/opentelemetry-collector/current/shared-logs/**"
                     ],
                     exclude=path_exclusions,
+                    exclude_older_than=exclude_older_than,
                     attributes={
                         "job": f"{fstab_entry.owner}-{fstab_entry.relative_target}",
                         "juju_application": endpoint_owners[fstab_entry.owner]["juju_application"],
@@ -426,6 +468,7 @@ class OpenTelemetryCollectorCharm(ops.CharmBase):
                 f"filelog/cos-agent/{self.unit.name}",
                 _filelog_receiver_config(
                     include=log_file_globs,
+                    exclude_older_than=exclude_older_than,
                     exclude=path_exclusions,
                     attributes={
                         "job": "cos-agent-log-files",
@@ -445,6 +488,7 @@ class OpenTelemetryCollectorCharm(ops.CharmBase):
             "filelog/var-log",
             _filelog_receiver_config(
                 include=["/var/log/**/*log"],
+                exclude_older_than=exclude_older_than,
                 exclude=path_exclusions + log_file_globs,
                 attributes={
                     "job": "opentelemetry-collector-var-log",
