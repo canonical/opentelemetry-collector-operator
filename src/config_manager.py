@@ -548,9 +548,7 @@ class ConfigManager:
 
         Note:
             Error traces are identified by their status code. Charm traces are identified by
-            the 'charm' resource attribute (set by ops[tracing]) or by a 'service.name' of the
-            form '<app>-charm' (set by the charm_tracing library). All other traces are
-            workload traces.
+            properties passed by attributes passed by the charm tracing libraries.
         """
         self.config.add_component(
             Component.processor,
