@@ -62,6 +62,7 @@ def tail_sampling_config(
                   type: probabilistic
                   probabilistic:
                     sampling_percentage: {tracing_sampling_rate_error}
+          # Charms traced with the charm_tracing library use "<app>-charm" as service.name
           - name: charm-traces-policy
             type: and
             and:
@@ -77,8 +78,8 @@ def tail_sampling_config(
                   type: probabilistic
                   probabilistic:
                     sampling_percentage: {tracing_sampling_rate_charm}
-          # Charms traced with ops[tracing] set the "charm" resource attribute and use the app
-          # name as service.name, without the "-charm" suffix that the charm_tracing library adds
+          # Charms traced with ops[tracing] have no "-charm" suffix in service.name, but set the
+          # "charm" resource attribute
           - name: ops-charm-traces-policy
             type: and
             and:
@@ -548,7 +549,7 @@ class ConfigManager:
 
         Note:
             Error traces are identified by their status code. Charm traces are identified by
-            properties passed by attributes passed by the charm tracing libraries.
+            the attributes set by the charm tracing libraries.
         """
         self.config.add_component(
             Component.processor,
