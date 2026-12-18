@@ -62,6 +62,7 @@ def tail_sampling_config(
                   type: probabilistic
                   probabilistic:
                     sampling_percentage: {tracing_sampling_rate_error}
+          # Charms traced with the charm_tracing library use "<app>-charm" as service.name
           - name: charm-traces-policy
             type: and
             and:
@@ -77,7 +78,24 @@ def tail_sampling_config(
                   type: probabilistic
                   probabilistic:
                     sampling_percentage: {tracing_sampling_rate_charm}
-          # NOTE: this is the exact inverse match of the charm tracing policy
+          # Charms traced with ops[tracing] have no "-charm" suffix in service.name, but set the
+          # "charm" resource attribute
+          - name: ops-charm-traces-policy
+            type: and
+            and:
+              and_sub_policy:
+                - name: charm-attribute-policy
+                  type: string_attribute
+                  string_attribute:
+                    key: charm
+                    values:
+                    - ".+"
+                    enabled_regex_matching: true
+                - name: probabilistic-policy
+                  type: probabilistic
+                  probabilistic:
+                    sampling_percentage: {tracing_sampling_rate_charm}
+          # NOTE: this is the exact inverse match of the charm tracing policies
           - name: workload-traces-policy
             type: and
             and:
@@ -88,6 +106,14 @@ def tail_sampling_config(
                     key: service.name
                     values:
                     - ".+-charm"
+                    enabled_regex_matching: true
+                    invert_match: true
+                - name: charm-attribute-policy
+                  type: string_attribute
+                  string_attribute:
+                    key: charm
+                    values:
+                    - ".+"
                     enabled_regex_matching: true
                     invert_match: true
                 - name: probabilistic-policy
@@ -522,8 +548,8 @@ class ConfigManager:
             sampling_rate_error: Sampling rate (0-100) for error traces
 
         Note:
-            Error traces are identified by their status code, while charm vs workload
-            traces are distinguished by the 'service.name' attribute.
+            Error traces are identified by their status code. Charm traces are identified by
+            the attributes set by the charm tracing libraries.
         """
         self.config.add_component(
             Component.processor,
