@@ -454,7 +454,8 @@ class ConfigBuilder:
         }
         resource: Dict[str, Any] = {
             "service.name": INTERNAL_TELEMETRY_SERVICE_NAME,
-            "loki.format": "logfmt",
+            # Not logfmt: it parses each word of a plain-text body as a key ("Failed= to= scrape=").
+            "loki.format": "json",
         }
         if self._topology_labels:
             resource.update(self._topology_labels)
