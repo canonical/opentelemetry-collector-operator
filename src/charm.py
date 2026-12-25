@@ -350,6 +350,9 @@ class OpenTelemetryCollectorCharm(ops.CharmBase):
             # to our use of the nopexporter.
             is_tracing_ready=lambda: True,
         )
+        # ops only holds weak references to observers: without this, the library's handler for
+        # relation-departed is garbage-collected before it can clear the peer data.
+        self._cos_agent = cos_agent
         cos_agent_relations = self.model.relations.get("cos-agent", [])
         # Trigger _on_relation_data_changed so that data from cos-agent is stored in the peer relation
         # TODO: instead of calling a private method, expose a public one in the COS Agent library
