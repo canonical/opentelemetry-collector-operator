@@ -507,7 +507,7 @@ def test_default_internal_logs_self_export_plaintext():
     built = yaml.safe_load(config.build())
     telemetry = built["service"]["telemetry"]
     assert telemetry["resource"]["service.name"] == "otelcol-internal"
-    assert telemetry["resource"]["loki.format"] == "logfmt"
+    assert telemetry["resource"]["loki.format"] == "json"
     logs_cfg = telemetry["logs"]
     assert logs_cfg["level"] == "INFO"
     assert logs_cfg["disable_stacktrace"] is True
@@ -556,7 +556,7 @@ def test_internal_logs_without_topology_labels():
     config.add_default_config()
     built = yaml.safe_load(config.build())
     resource = built["service"]["telemetry"]["resource"]
-    assert resource == {"service.name": "otelcol-internal", "loki.format": "logfmt"}
+    assert resource == {"service.name": "otelcol-internal", "loki.format": "json"}
 
 
 def test_default_internal_logs_loop_breaker_filter_present():
