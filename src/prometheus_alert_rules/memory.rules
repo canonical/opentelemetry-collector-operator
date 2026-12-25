@@ -34,11 +34,16 @@ groups:
         The 5-minute-ahead prediction is made as a linear regression from the last 30 minutes of data.
   - alert: HostMemoryFull
     # The difference of averages is more robust (less noisy) than computing the average at the end
+    # node-exporter >= 1.9 doesn't expose node_memory_Hugetlb_bytes, so compute it from the page count.
+    # Hosts without huge page metrics fall back to 0: a missing series would silence the alert.
     expr: |
       100 * avg_over_time(node_memory_MemAvailable_bytes[1m]) /
         (
           avg_over_time(node_memory_MemTotal_bytes[1m])
-          - avg_over_time(node_memory_Hugetlb_bytes[1m])
+          - (
+            avg_over_time(node_memory_HugePages_Total[1m]) * avg_over_time(node_memory_Hugepagesize_bytes[1m])
+            or 0 * avg_over_time(node_memory_MemTotal_bytes[1m])
+          )
         ) < 10
     for: 2m
     labels:
